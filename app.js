@@ -1,14 +1,39 @@
 'use strict';
 
-let todos = JSON.parse(localStorage.getItem('todos') || '[]');
+let todos = [];
 let filter = 'all';
 
-function uid() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2);
+// ── API ──
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`${method} ${url} → ${res.status}`);
+  return res.status === 204 ? null : res.json();
 }
 
-function save() {
-  localStorage.setItem('todos', JSON.stringify(todos));
+async function load() {
+  todos = await api('GET', '/api/todos');
+  render();
+}
+
+// 요청 실패 시 서버 상태로 되돌림
+function onError(err) {
+  console.error(err);
+  alert('서버와 통신하지 못했습니다. 다시 시도해 주세요.');
+  load().catch(console.error);
+}
+
+// 예전 localStorage 데이터가 있으면 DB로 한 번 옮김
+async function migrateLocal() {
+  const raw = localStorage.getItem('todos');
+  if (!raw) return;
+  let items;
+  try { items = JSON.parse(raw); } catch { items = []; }
+  if (Array.isArray(items) && items.length) await api('POST', '/api/todos/import', items);
+  localStorage.removeItem('todos');
 }
 
 function filtered() {
@@ -70,9 +95,9 @@ function render() {
 function addTodo(text) {
   text = text.trim();
   if (!text) return false;
-  todos.unshift({ id: uid(), text, completed: false, createdAt: Date.now() });
-  save();
-  render();
+  api('POST', '/api/todos', { text })
+    .then(todo => { todos.unshift(todo); render(); })
+    .catch(onError);
   return true;
 }
 
@@ -80,11 +105,12 @@ function toggleTodo(id) {
   const t = todos.find(t => t.id === id);
   if (!t) return;
   t.completed = !t.completed;
-  save();
   render();
+  api('PATCH', `/api/todos/${encodeURIComponent(id)}`, { completed: t.completed }).catch(onError);
 }
 
 function deleteTodo(id) {
+  api('DELETE', `/api/todos/${encodeURIComponent(id)}`).catch(onError);
   const item = document.querySelector(`.todo-item[data-id="${id}"]`);
   if (item) {
     item.style.transition = 'opacity 0.15s, transform 0.15s';
@@ -92,12 +118,10 @@ function deleteTodo(id) {
     item.style.transform = 'translateX(20px)';
     setTimeout(() => {
       todos = todos.filter(t => t.id !== id);
-      save();
       render();
     }, 150);
   } else {
     todos = todos.filter(t => t.id !== id);
-    save();
     render();
   }
 }
@@ -126,7 +150,7 @@ function startEdit(id) {
     const newText = input.value.trim();
     if (newText && newText !== todo.text) {
       todo.text = newText;
-      save();
+      api('PATCH', `/api/todos/${encodeURIComponent(id)}`, { text: newText }).catch(onError);
     }
     render();
   };
@@ -140,8 +164,8 @@ function startEdit(id) {
 
 function clearCompleted() {
   todos = todos.filter(t => !t.completed);
-  save();
   render();
+  api('DELETE', '/api/todos?completed=true').catch(onError);
 }
 
 function setDate() {
@@ -208,3 +232,9 @@ document.getElementById('clear-btn').addEventListener('click', clearCompleted);
 // ── Init ──
 setDate();
 render();
+migrateLocal()
+  .then(load)
+  .catch(err => {
+    console.error(err);
+    document.getElementById('count').textContent = '서버 연결 실패';
+  });
